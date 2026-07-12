@@ -1,0 +1,73 @@
+; This file holds all DOS input/output macros used by the program
+
+; Prints a $-terminated string whose address is already a pointer value.
+PRINT_STR_PTR MACRO string_ptr
+    MOV AH, 09H
+    MOV DX, string_ptr
+    INT 21H
+ENDM
+
+; Reads a DOS buffered string whose address is already a pointer value.
+READ_STR_PTR MACRO buffer_ptr
+    MOV AH, 0AH
+    MOV DX, buffer_ptr
+    INT 21H
+ENDM
+
+; Prints the character currently stored in DL.
+PRINT_CHAR_DL MACRO
+    MOV AH, 02H
+    INT 21H
+ENDM
+
+; Opens an existing file for reading.
+OPEN_FILE_READ_PTR MACRO file_ptr
+    MOV AH, 3DH
+    MOV AL, 0
+    MOV DX, file_ptr
+    INT 21H
+ENDM
+
+; Closes a file handle.
+CLOSE_FILE MACRO file_handle
+    MOV AH, 3EH
+    MOV BX, file_handle
+    INT 21H
+ENDM
+
+; Terminates program and returns control to DOS.
+EXIT_TO_DOS MACRO exit_code
+    MOV AH, 4CH
+    MOV AL, exit_code
+    INT 21H
+ENDM
+
+OPEN_FILE_READ MACRO file_label
+    MOV AH, 3DH
+    MOV AL, 0
+    LEA DX, file_label
+    INT 21H
+ENDM
+
+READ_FILE MACRO buffer_label, file_handle, bytes_to_read
+    MOV AH, 3FH
+    MOV BX, file_handle
+    MOV CX, bytes_to_read
+    LEA DX, buffer_label
+    INT 21H
+ENDM
+
+CREATE_FILE MACRO file_label
+    MOV AH, 3CH
+    MOV CX, 0
+    LEA DX, file_label
+    INT 21H
+ENDM
+
+WRITE_FILE MACRO buffer_label, file_handle, bytes_to_write
+    MOV AH, 40H
+    MOV BX, file_handle
+    MOV CX, bytes_to_write
+    LEA DX, buffer_label
+    INT 21H
+ENDM
