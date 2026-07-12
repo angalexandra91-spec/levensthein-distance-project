@@ -1,0 +1,1188 @@
+
+READ_STRING_P PROC FAR
+    PUSH BP
+    MOV BP, SP
+
+    ; Read a DOS buffered string using the I/O macro library.
+    READ_STR_PTR [BP+6]
+
+    POP BP
+    RET 2
+READ_STRING_P ENDP
+
+PRINT_STRING_P PROC FAR
+    PUSH BP
+    MOV BP, SP
+
+    ; Print a DOS $-terminated string using the I/O macro library.
+    PRINT_STR_PTR [BP+6]
+
+    POP BP
+    RET 2
+PRINT_STRING_P ENDP
+
+LEV PROC NEAR
+
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH SI
+    PUSH DI
+
+    ; Calculate |a| (length of string at SI)
+    XOR CX, CX ; Clear register in order to use as counter to track the length
+LEN_A_LOOP:
+    CMP BYTE PTR [SI], 0 ; Check if current char is 0 ; BYTE PTR is used to only compare a single byte of memory, not a 16-bit word
+    JZ END_LEN_A         ; If 0 => jump out of the loop
+    CMP BYTE PTR [SI], ' '
+    JE END_LEN_A
+    CMP BYTE PTR [SI], 13
+    JE END_LEN_A
+    INC CX               ; Not 0 => increase length by 1
+    INC SI               ; Move to next char
+    JMP LEN_A_LOOP
+END_LEN_A:
+    MOV AX, CX ; Save length of a 
+
+    ; Calculate |b | (length of string at DI)
+    XOR CX, CX
+LEN_B_LOOP:
+    CMP BYTE PTR [DI], 0
+    JZ END_LEN_B
+    CMP BYTE PTR [DI], ' '
+    JE END_LEN_B
+    CMP BYTE PTR [DI], 13
+    JE END_LEN_B
+    INC CX
+    INC DI
+    JMP LEN_B_LOOP
+END_LEN_B:
+    MOV BX, CX
+
+    ; Restore SI and DI to the heads of the current suffixes
+    SUB SI, AX
+    SUB DI, BX
+
+    ; Base Case 1 -> if |b| = 0 return |a| in DL
+    CMP BX, 0
+    JE RETURN_A
+
+    ; Base Case 2 -> if |a| = 0 return |b| in DL
+    CMP AX, 0
+    JE RETURN_B
+
+    ; Recursive case: matching heads consume both characters
+     MOV CL, [SI]
+     MOV CH, [DI]
+     CMP CL, CH
+     JE CHARS_EQUAL
+
+    ; Recursive case: mismatch uses 1 + minimum edit operation
+    ; --- 1st Call: LEV(tail(a), b) ---
+    INC SI
+    CALL LEV
+    MOV CL, DL ; Save the first recursive distance as the current minimum
+    DEC SI    ; Reset SI to head(a)
+
+    ; --- 2nd Call: LEV(a, tail(b)) ---
+    INC DI
+    CALL LEV
+    CMP DL, CL        ; Compare 2nd answer to our saved minimum
+    JAE SKIP_UPDATE_1 ; Keep the current minimum if the new distance is not smaller
+    MOV CL, DL        ; Update minimum if new answer is smaller
+SKIP_UPDATE_1:
+    ; Now CL holds the minimum of the first two recursive distances
+    DEC DI ; Reset DI to head(b)
+
+    ; --- 3rd Call: LEV(tail(a), tail(b)) ---
+    INC SI
+    INC DI
+    CALL LEV
+    CMP DL, CL        ; Compare 3rd answer to our saved minimum
+    JAE SKIP_UPDATE_2 ; Keep the current minimum if the new distance is not smaller
+    MOV CL, DL        ; Update minimum if new answer is smaller
+SKIP_UPDATE_2:
+
+    ; Return 1 + minimum recursive distance
+    MOV DL, CL  ; Move the absolute minimum into the return register
+    INC DL      ; Add 1
+    JMP LEV_END ; Route to the exit block
+
+CHARS_EQUAL:
+    INC SI
+    INC DI
+    CALL LEV
+    JMP LEV_END
+
+RETURN_A:
+    MOv DL, AL ; |a| is in AX, we move the lower half (AL) into DL as required
+    JMP LEV_END
+
+RETURN_B:
+    MOV DL, BL ; |b| is in BX, move lower half (BL) into DL
+    JMP LEV_END
+
+LEV_END:
+    ; Restore registers in REVERSE order
+    POP DI
+    POP SI
+    POP CX
+    POP BX
+    POP AX
+    RET
+LEV ENDP
+
+TOLOWER PROC NEAR
+    PUSH AX
+    PUSH SI
+    PUSH CX ; Save CX
+
+LOWER_LOOP:
+    MOV AL, [SI] ; Load the current character into AL register
+    CMP AL, 'A'
+    JB SKIP_ADD
+    CMP AL, 'Z'
+    JA SKIP_ADD
+
+    ; If it didn't jump, it's uppercase
+    ADD AL, 32   ; Convert to lowercase
+    MOV [SI], AL ; Put lowercase back into memory
+
+SKIP_ADD:
+    INC SI         ; Move to next char
+    LOOP LOWER_LOOP ; Repeat the loop, automatically subtracts 1 from CX register and jumps if not zero
+
+    POP CX
+    POP SI
+    POP AX
+    RET
+TOLOWER ENDP
+
+WRITE_CSV_HEADER_FROM_DICT PROC NEAR
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH SI
+    PUSH DI
+    PUSH ES
+
+    ; REP MOVSB writes to ES:DI, so ES must be DATA
+    MOV AX, DS
+    MOV ES, AX
+
+    MOV DI, OFFSET row_buffer
+
+    ; Copy "Input Word,"
+    LEA SI, csv_prefix
+    MOV CX, csv_prefix_len
+    CLD
+    REP MOVSB
+
+    ; Copy dictionary words as CSV columns
+    LEA BX, dict_buf
+
+HEADER_DICT_LOOP:
+    MOV AL, [BX]
+
+    CMP AL, 0
+    JE HEADER_END_CHECK
+
+    CMP AL, 13
+    JE HEADER_SEPARATOR_CR
+
+    CMP AL, 10
+    JE HEADER_SEPARATOR_LF
+
+    CMP AL, ' '
+    JE HEADER_SEPARATOR_SPACE
+
+    MOV [DI], AL
+    INC DI
+    INC BX
+    JMP HEADER_DICT_LOOP
+
+HEADER_SEPARATOR_CR:
+    MOV BYTE PTR [DI], ','
+    INC DI
+    INC BX
+
+    CMP BYTE PTR [BX], 10
+    JNE HEADER_DICT_LOOP
+    INC BX
+    JMP HEADER_DICT_LOOP
+
+HEADER_SEPARATOR_LF:
+    MOV BYTE PTR [DI], ','
+    INC DI
+    INC BX
+    JMP HEADER_DICT_LOOP
+
+HEADER_SEPARATOR_SPACE:
+    MOV BYTE PTR [DI], ','
+    INC DI
+    INC BX
+    JMP HEADER_DICT_LOOP
+
+HEADER_END_CHECK:
+    CMP DI, OFFSET row_buffer
+    JE HEADER_ADD_SUFFIX
+
+    CMP BYTE PTR [DI-1], ','
+    JE HEADER_ADD_SUFFIX
+
+    MOV BYTE PTR [DI], ','
+    INC DI
+
+HEADER_ADD_SUFFIX:
+    LEA SI, csv_suffix
+    MOV CX, csv_suffix_len
+    REP MOVSB
+
+    ; Write only the built header, not the full buffer
+    MOV CX, DI
+    SUB CX, OFFSET row_buffer
+    WRITE_FILE row_buffer, out_handle, CX
+
+    POP ES
+    POP DI
+    POP SI
+    POP CX
+    POP BX
+    POP AX
+    RET
+WRITE_CSV_HEADER_FROM_DICT ENDP
+
+; --- INTERACTIVE MODE PROCEDURE ---
+INTERACTIVE_MODE PROC NEAR
+
+INTERACTIVE_LOOP:
+    PUSH OFFSET newline
+    CALL PRINT_STRING_P
+
+    PUSH OFFSET intr_prompt
+    CALL PRINT_STRING_P
+
+    ; Read first word
+    PUSH OFFSET str1_buf
+    CALL READ_STRING_P
+
+    ; If the first input is exactly Q/q, leave interactive mode.
+    CMP BYTE PTR [str1_buf + 1], 1
+    JNE INTERACTIVE_CONTINUE
+
+    CMP BYTE PTR [str1_buf + 2], 'Q'
+    JNE CHECK_LOWER_Q
+    JMP INTERACTIVE_DONE
+
+CHECK_LOWER_Q:
+    CMP BYTE PTR [str1_buf + 2], 'q'
+    JNE INTERACTIVE_CONTINUE
+    JMP INTERACTIVE_DONE
+
+INTERACTIVE_CONTINUE:
+    ; Convert first DOS input buffer into a zero-terminated string
+    LEA SI, str1_buf + 2
+    MOV BL, [str1_buf + 1]
+    XOR BH, BH
+    MOV BYTE PTR [SI + BX], 0
+
+    PUSH OFFSET newline
+    CALL PRINT_STRING_P
+
+    ; Read second word
+    PUSH OFFSET str2_buf
+    CALL READ_STRING_P
+
+    ; Convert second DOS input buffer into a zero-terminated string
+    LEA DI, str2_buf + 2
+    MOV BL, [str2_buf + 1]
+    XOR BH, BH
+    MOV BYTE PTR [DI + BX], 0
+
+    PUSH OFFSET newline
+    CALL PRINT_STRING_P
+
+    ; Convert both words to lowercase before computing distance
+    XOR CH, CH
+    MOV CL, [str1_buf + 1]
+    LEA SI, str1_buf + 2
+    CALL TOLOWER
+
+    XOR CH, CH
+    MOV CL, [str2_buf + 1]
+    LEA SI, str2_buf + 2
+    CALL TOLOWER
+
+    ; Compute Levenshtein distance: SI = word1, DI = word2, result in DL
+    LEA SI, str1_buf + 2
+    LEA DI, str2_buf + 2
+    CALL LEV
+
+    ; Convert distance from DL to two printable decimal characters
+    PUSH AX
+    PUSH BX
+
+    MOV AL, DL
+    XOR AH, AH
+    MOV BL, 10
+    DIV BL
+
+    ADD AL, '0'
+    ADD AH, '0'
+
+    CMP AL, '0'
+    JNE INTERACTIVE_STORE_RESULT
+    MOV AL, ' '
+
+INTERACTIVE_STORE_RESULT:
+    MOV result, AL
+    MOV result + 1, AH
+
+    POP BX
+    POP AX
+
+    PUSH OFFSET result
+    CALL PRINT_STRING_P
+
+    ; Loop back directly to the two-word prompt
+    JMP INTERACTIVE_LOOP
+
+INTERACTIVE_DONE:
+    RET
+
+INTERACTIVE_MODE ENDP
+
+; --- STATISTICS_MODE PROCEDURE ---
+STATISTICS_MODE PROC 
+
+    PUSH OFFSET stat_prompt
+    CALL PRINT_STRING_P
+
+    PUSH OFFSET stat_buf
+    CALL READ_STRING_P
+
+    ; Null-terminate the filename input buffer
+    LEA SI, stat_buf + 2
+    MOV BL, [stat_buf + 1]
+    XOR BH, BH
+    MOV BYTE PTR [SI + BX], 0
+
+    ; Find the space separating the two filenames
+    LEA SI, stat_buf + 2
+
+FIND_SPACE_LOOP:
+    CMP BYTE PTR [SI], ' '
+    JE FOUND_SPACE
+
+    CMP BYTE PTR [SI], 0
+    JNE KEEP_FINDING_SPACE
+
+    PUSH OFFSET err_input_msg
+    CALL PRINT_STRING_P
+    RET
+
+KEEP_FINDING_SPACE:
+    INC SI
+    JMP FIND_SPACE_LOOP
+
+FOUND_SPACE:
+    MOV BYTE PTR [SI], 0
+    INC SI
+
+SKIP_SPACES:
+    CMP BYTE PTR [SI], ' '
+    JNE SECOND_NAME_START
+    INC SI
+    JMP SKIP_SPACES
+
+SECOND_NAME_START:
+    CMP BYTE PTR [SI], 0
+    JNE SECOND_NAME_OK
+
+    PUSH OFFSET err_input_msg
+    CALL PRINT_STRING_P
+    RET
+
+SECOND_NAME_OK:
+    MOV dict_file_ptr, SI
+
+    ; open first file
+    OPEN_FILE_READ stat_buf+2
+    JNC FIRST_OPEN_OK
+
+    PUSH OFFSET err_first_msg
+    CALL PRINT_STRING_P
+    RET
+
+FIRST_OPEN_OK:
+    MOV file_handle, AX
+
+    ; open dictionary file
+    OPEN_FILE_READ_PTR dict_file_ptr
+    JNC DICT_OPEN_OK
+
+    CLOSE_FILE file_handle
+
+    PUSH OFFSET err_dict_msg
+    CALL PRINT_STRING_P
+    RET
+
+DICT_OPEN_OK:
+    MOV dict_handle, AX
+
+    ; read first file
+    READ_FILE file_buf,file_handle,1999
+    JNC FIRST_READ_OK
+
+    CLOSE_FILE file_handle
+    CLOSE_FILE dict_handle
+
+    PUSH OFFSET err_read1_msg
+    CALL PRINT_STRING_P
+    RET
+
+FIRST_READ_OK:
+    MOV BX, AX
+    LEA DI, file_buf
+    ADD DI, BX
+    MOV BYTE PTR [DI], 0
+
+    ; read dictionary file
+    READ_FILE dict_buf,dict_handle,1999
+    JNC DICT_READ_OK
+
+    CLOSE_FILE file_handle
+    CLOSE_FILE dict_handle
+
+    PUSH OFFSET err_read2_msg
+    CALL PRINT_STRING_P
+    RET
+
+DICT_READ_OK:
+    MOV BX, AX
+    LEA DI, dict_buf
+    ADD DI, BX
+    MOV BYTE PTR [DI], 0
+
+    ; create result.csv
+    CREATE_FILE res_filename
+    JNC OUT_CREATE_OK
+
+    CLOSE_FILE file_handle
+    CLOSE_FILE dict_handle
+
+    PUSH OFFSET err_out_msg
+    CALL PRINT_STRING_P
+    RET
+
+OUT_CREATE_OK:
+    MOV out_handle, AX
+
+    CALL WRITE_CSV_HEADER_FROM_DICT
+
+    ; Scan each word from the words-to-check buffer
+    LEA SI, file_buf
+
+OUTER_LOOP:
+    MOV AL, [SI]
+    CMP AL, 0
+    JNE CONTINUE_OUTER
+    JMP CLOSE_FILES
+CONTINUE_OUTER:
+    CMP AL, 10
+    JNE PREPARE_ROW
+    INC SI
+    JMP OUTER_LOOP
+PREPARE_ROW:
+    ; Prepare row_buffer
+    MOV DI, OFFSET row_buffer
+
+COPY_INPUT_WORD:
+    MOV AL, [SI]
+    INC SI
+
+    CMP AL, ' '
+    JE INPUT_WORD_DONE
+
+    CMP AL, 13
+    JE INPUT_WORD_DONE
+
+    CMP AL, 10
+    JE INPUT_WORD_DONE
+
+    CMP AL, 0
+    JE INPUT_WORD_DONE
+
+    MOV [DI], AL
+    INC DI
+    JMP COPY_INPUT_WORD
+
+INPUT_WORD_DONE:
+    MOV BYTE PTR [DI], ','
+    INC DI
+
+    ; -- NESTED LOOP: Dictionary Scan ---
+    PUSH SI          ; Save position in input file
+    MOV [best_score], 0
+    LEA BX, dict_buf ; Reset dictionary pointer
+
+INNER_LOOP:
+    MOV AL, [BX]
+    CMP AL, 0
+    JNE CONTINUE_DICT_SCAN
+    JMP WRITE_BEST_MATCH
+
+    ; If it's not a separator or end of dict, continue with the similarity calculation
+CONTINUE_DICT_SCAN:
+
+    ; SIMILARITY CALCULATION
+
+    PUSH BX ; Save dictionary pointer
+    PUSH DI ; Save row_buffer pointer
+    PUSH SI ; Save input file pointer
+
+    ; Set up SI and DI for LEV
+    MOV SI, OFFSET row_buffer ; str1 is the word copied to the buffer
+    MOV DI, BX                ; str2 is current dictionary word
+
+    ; Count length of str1 into AX
+    PUSH SI
+    XOR AX, AX
+COUNT_A: 
+    CMP BYTE PTR [SI], ',' ; row_buffer word ends with a comma
+    JE DONE_A
+    INC AX
+    INC SI
+    JMP COUNT_A
+DONE_A:
+    POP SI
+
+    ; Count length of str2 into BX
+    PUSH DI
+    XOR BX, BX
+COUNT_B:
+    CMP BYTE PTR [DI], ' '
+    JE DONE_B
+
+    CMP BYTE PTR [DI], 13
+    JE DONE_B
+
+    CMP BYTE PTR [DI], 10
+    JE DONE_B
+
+    CMP BYTE PTR [DI], 0
+    JE DONE_B
+
+    INC BX
+    INC DI
+    JMP COUNT_B
+DONE_B:
+    POP DI
+    
+    ; Replace the end characters with 0 so LEV works without modification
+    PUSH SI
+    ADD SI, AX
+    MOV BYTE PTR [SI], 0 ; Null-terminate str1
+    POP SI
+
+    PUSH DI
+    ADD DI, BX
+    MOV DH, [DI] ; Save the original dict char
+    MOV BYTE PTR [DI], 0 ; Null-terminate string 2
+    POP DI
+
+    ; Call LEV to get distance in DL
+    CALL LEV
+
+    ; --- Restore the original characters ---
+    PUSH SI
+    ADD SI, AX
+    MOV BYTE PTR [SI], ',' ; Restore comma
+    POP SI
+
+    PUSH DI
+    ADD DI, BX
+    MOV [DI], DH ; Restore the dictionary char
+    POP DI
+
+    ; Find the maximum length and put it in CX
+    MOV CX, AX ; Assume AX is the maximum
+    CMP AX, BX
+    JAE SKIP_SWAP
+    MOV CX, BX
+SKIP_SWAP:
+
+    MOV AX, CX ; Move max length into AX for percentage calculation
+    XOR DH, DH
+    SUB AX, DX ; max_length - distance
+
+    MOV BL, 100
+    MUL BL      ; (max_length - distance) * 100
+
+    XOR DX, DX
+    DIV CX      ; ((max_length - distance) * 100) / max_length
+
+    SHL DX, 1 ; Multiply by 2 to scale from 0-50 to 0-100
+    CMP DX, CX
+    JB SKIP_ROUND
+    INC AX
+SKIP_ROUND:
+    ; Final similarity score is in AL
+
+    ; Restore main loop pointers
+    POP SI ; Restore input file pointer
+    POP DI ; Restore row_buffer pointer
+    POP BX ; Restore dictionary pointer
+
+    ; --- END SIMILARITY CALCULATION ---
+
+    ; Update Best Score
+    CMP AL, [best_score]
+    JBE SKIP_BEST_UPDATE
+    MOV [best_score], AL
+    MOV [best_word_ptr], BX
+
+SKIP_BEST_UPDATE:
+       CMP AL, 100
+    JE WRITE_SCORE_100
+
+    CMP AL, 10
+    JB WRITE_SCORE_ONE_DIGIT
+
+WRITE_SCORE_TWO_DIGITS:
+    MOV CL, 10
+    XOR AH, AH
+    DIV CL
+
+    ADD AL, '0'
+    ADD AH, '0'
+
+    MOV [DI], AL
+    INC DI
+    MOV [DI], AH
+    INC DI
+    JMP SCORE_DONE
+
+WRITE_SCORE_ONE_DIGIT:
+    ADD AL, '0'
+    MOV [DI], AL
+    INC DI
+    JMP SCORE_DONE
+
+WRITE_SCORE_100:
+    MOV BYTE PTR [DI], '1'
+    INC DI
+    MOV BYTE PTR [DI], '0'
+    INC DI
+    MOV BYTE PTR [DI], '0'
+    INC DI
+SCORE_DONE:
+    MOV BYTE PTR [DI], ','
+    INC DI
+
+    ; Move to next dictionary word
+FIND_NEXT_DICT:
+    INC BX
+    CMP BYTE PTR [BX], 0
+    JNE CHK_SPACE
+    JMP INNER_LOOP
+
+CHK_SPACE:
+    CMP BYTE PTR [BX], ' '
+    JE FOUND_SEPARATOR
+
+    CMP BYTE PTR [BX], 13
+    JE FOUND_SEPARATOR
+
+    CMP BYTE PTR [BX], 10
+    JE FOUND_SEPARATOR
+
+CHK_NEXT:
+    JMP FIND_NEXT_DICT
+
+FOUND_SEPARATOR:
+    INC BX     ; Skip the first separator (Space or 13)
+    CMP BYTE PTR [BX], 10
+    JE SKIP_LF ; Use short jump to skip is line feed
+    JMP INNER_LOOP
+
+SKIP_LF:
+    INC BX         ; Skip the line feed character
+    JMP INNER_LOOP ; Long jump back to the loop
+
+WRITE_BEST_MATCH:
+    ; Handle the > 75 logic
+    CMP [best_score], 75
+    JG COPY_FOUND_WORD
+
+    ; Write N/F
+    MOV BYTE PTR [DI], 'N'
+    INC DI
+    MOV BYTE PTR [DI], '/'
+    INC DI
+    MOV BYTE PTR [DI], 'F'
+    INC DI
+    JMP ROW_FINISHED
+
+COPY_FOUND_WORD:
+    MOV BX, [best_word_ptr]
+
+CFW_LOOP:
+    MOV AL, [BX]
+
+    CMP AL, ' '
+    JE ROW_FINISHED
+
+    CMP AL, 13
+    JE ROW_FINISHED
+
+    CMP AL, 10
+    JE ROW_FINISHED
+
+    CMP AL, 0
+    JE ROW_FINISHED
+
+    MOV [DI], AL
+    INC DI
+    INC BX
+    JMP CFW_LOOP
+
+ROW_FINISHED:
+    MOV BYTE PTR [DI], 13
+    INC DI
+    MOV BYTE PTR [DI], 10
+    INC DI
+
+    ; Write the completed CSV row to result.csv
+    MOV CX, DI
+    SUB CX, OFFSET row_buffer
+    WRITE_FILE row_buffer,out_handle,CX
+
+    POP SI                    ; Restore input file pointer
+    JMP OUTER_LOOP
+
+    ; --- Cleanup and Exit ---
+CLOSE_FILES:
+    CLOSE_FILE file_handle
+    CLOSE_FILE dict_handle
+    CLOSE_FILE out_handle
+
+    PUSH OFFSET saved_msg
+    CALL PRINT_STRING_P
+
+    RET
+
+STATISTICS_MODE ENDP
+
+PRINT_CSTR PROC NEAR
+    PUSH AX
+    PUSH DX
+    PUSH SI
+
+    MOV SI, DX
+
+PRINT_CSTR_LOOP:
+    MOV DL, [SI]
+    CMP DL, 0
+    JE PRINT_CSTR_DONE
+
+    PRINT_CHAR_DL
+
+    INC SI
+    JMP PRINT_CSTR_LOOP
+
+PRINT_CSTR_DONE:
+    POP SI
+    POP DX
+    POP AX
+    RET
+PRINT_CSTR ENDP
+
+; Prints AX as an unsigned decimal number.
+PRINT_NUM_AX PROC NEAR
+    PUSH AX
+    PUSH BX
+    PUSH CX
+    PUSH DX
+
+    CMP AX, 100
+    JB PRINT_NUM_TENS
+
+    XOR DX, DX
+    MOV BX, 100
+    DIV BX     ; AX = hundreds, DX = remainder
+    MOV CX, DX
+
+    MOV DL, AL
+    ADD DL, '0'
+    PRINT_CHAR_DL
+
+    MOV AX, CX
+
+PRINT_NUM_TENS:
+    CMP AX, 10
+    JB PRINT_NUM_ONES
+
+    XOR DX, DX
+    MOV BX, 10
+    DIV BX     ; AX = tens, DX = ones
+    MOV CX, DX
+
+    MOV DL, AL
+    ADD DL, '0'
+    PRINT_CHAR_DL
+
+    MOV AX, CX
+
+PRINT_NUM_ONES:
+    MOV DL, AL
+    ADD DL, '0'
+    
+    PRINT_CHAR_DL
+
+    POP DX
+    POP CX
+    POP BX
+    POP AX
+    RET
+PRINT_NUM_AX ENDP
+
+; Prints: lev(word1, word2)
+PRINT_LEV_TERM PROC NEAR
+    PUSH AX
+    PUSH DX
+    PUSH SI
+    PUSH DI
+
+    PUSH OFFSET tri_lev_open
+    CALL PRINT_STRING_P
+
+    MOV DX, SI
+    CALL PRINT_CSTR
+
+    PUSH OFFSET tri_comma_space
+    CALL PRINT_STRING_P
+
+    MOV DX, DI
+    CALL PRINT_CSTR
+
+    PUSH OFFSET tri_close
+    CALL PRINT_STRING_P
+
+    POP DI
+    POP SI
+    POP DX
+    POP AX
+    RET
+PRINT_LEV_TERM ENDP
+
+; Prints: lev(word1, word2) = distance
+PRINT_DISTANCE_LINE PROC NEAR
+    PUSH AX
+    PUSH DX
+    PUSH SI
+    PUSH DI
+
+    MOV [tri_tmp], AX
+
+    CALL PRINT_LEV_TERM
+
+    PUSH OFFSET tri_equal
+    CALL PRINT_STRING_P
+
+    MOV AX, [tri_tmp]
+    CALL PRINT_NUM_AX
+
+    PUSH OFFSET newline
+    CALL PRINT_STRING_P
+
+    POP DI
+    POP SI
+    POP DX
+    POP AX
+    RET
+PRINT_DISTANCE_LINE ENDP
+
+; --- TRIANGLE MODE PROCEDURE ---
+TRIANGLE_MODE PROC
+
+TRI_LOOP:
+    ; --- Get User Input ---
+    PUSH OFFSET newline
+    CALL PRINT_STRING_P
+
+    ; Display prompt for user
+    PUSH OFFSET tri_prompt
+    CALL PRINT_STRING_P
+
+    ; Read the first string
+    PUSH OFFSET tri_str1
+    CALL READ_STRING_P
+    PUSH OFFSET newline
+CALL PRINT_STRING_P
+
+    LEA SI, tri_str1
+    MOV BL, [tri_str1 + 1] ; Grab actual length of string
+    MOV BH, 0
+    MOV BYTE PTR [SI + BX + 2], 0 ; Null-terminate string
+
+    ; Exit only if the first input is exactly Q or q.
+    ; DOS input length is stored at buffer + 1.
+    CMP BYTE PTR [tri_str1 + 1], 1
+    JNE CONTINUE_TRI
+
+    MOV AL, [tri_str1 + 2]
+
+    CMP AL, 'Q'
+    JNE CHECK_LOWERCASE_Q_TRI
+    JMP EXIT_TRI
+
+CHECK_LOWERCASE_Q_TRI:
+    CMP AL, 'q'
+    JNE CONTINUE_TRI
+    JMP EXIT_TRI
+CONTINUE_TRI:
+
+    ; Read the second and third strings
+    PUSH OFFSET tri_str2
+    CALL READ_STRING_P
+    PUSH OFFSET newline
+CALL PRINT_STRING_P
+
+    LEA SI, tri_str2
+    MOV BL, [tri_str2 + 1] ; Grab actual length of string 2
+    MOV BH, 0
+    MOV BYTE PTR [SI + BX + 2], 0 ; Null-terminate string 2
+
+    PUSH OFFSET tri_str3
+    CALL READ_STRING_P
+    PUSH OFFSET newline
+CALL PRINT_STRING_P
+
+    LEA SI, tri_str3
+    MOV BL, [tri_str3 + 1] ; Grab actual length of string 3
+    MOV BH, 0
+    MOV BYTE PTR [SI + BX + 2], 0 ; Null-terminate string 3
+
+    ; --- Lowercase the strings ---
+    XOR CH, CH
+    MOV CL, [tri_str1 + 1]
+    LEA SI, tri_str1 + 2
+    CALL TOLOWER
+
+    ; Setup and convert String2
+    XOR CH, CH
+    MOV CL, [tri_str2 + 1]
+    LEA SI, tri_str2 + 2
+    CALL TOLOWER
+
+    ; Setup and convert String3
+    XOR CH, CH
+    MOV CL, [tri_str3 + 1]
+    LEA SI, tri_str3 + 2
+    CALL TOLOWER
+
+    ; --- Calculate Distances ---
+    LEA SI, tri_str1 + 2
+    LEA DI, tri_str2 + 2
+    CALL LEV
+    XOR DH, DH
+    MOV d12, DX
+
+    LEA SI, tri_str2 + 2
+    LEA DI, tri_str3 + 2
+    CALL LEV
+    XOR DH, DH
+    MOV d23, DX
+
+    LEA SI, tri_str1 + 2
+    LEA DI, tri_str3 + 2
+    CALL LEV
+    XOR DH, DH
+    MOV d13, DX
+
+        ; --- Display pairwise distances ---
+    PUSH OFFSET tri_msg_dist
+    CALL PRINT_STRING_P
+
+    LEA SI, tri_str1 + 2
+    LEA DI, tri_str2 + 2
+    MOV AX, d12
+    CALL PRINT_DISTANCE_LINE
+
+    LEA SI, tri_str2 + 2
+    LEA DI, tri_str3 + 2
+    MOV AX, d23
+    CALL PRINT_DISTANCE_LINE
+
+    LEA SI, tri_str1 + 2
+    LEA DI, tri_str3 + 2
+    MOV AX, d13
+    CALL PRINT_DISTANCE_LINE
+
+    PUSH OFFSET tri_msg_ineq
+    CALL PRINT_STRING_P
+
+
+CHECK_1:
+    ; d12 <= d13 + d23
+    LEA SI, tri_str1 + 2
+    LEA DI, tri_str2 + 2
+    CALL PRINT_LEV_TERM
+
+    PUSH OFFSET tri_leq
+    CALL PRINT_STRING_P
+
+    LEA SI, tri_str1 + 2
+    LEA DI, tri_str3 + 2
+    CALL PRINT_LEV_TERM
+
+    PUSH OFFSET tri_plus
+    CALL PRINT_STRING_P
+
+    LEA SI, tri_str2 + 2
+    LEA DI, tri_str3 + 2
+    CALL PRINT_LEV_TERM
+
+    PUSH OFFSET tri_colon_space
+    CALL PRINT_STRING_P
+
+    MOV AX, d13
+    ADD AX, d23
+    MOV [tri_sum], AX
+
+    MOV AX, d12
+    CALL PRINT_NUM_AX
+
+    PUSH OFFSET tri_leq
+    CALL PRINT_STRING_P
+
+    MOV AX, [tri_sum]
+    CALL PRINT_NUM_AX
+
+    PUSH OFFSET tri_dash
+    CALL PRINT_STRING_P
+
+    MOV AX, [tri_sum]
+    CMP AX, d12
+    JAE TRI_TRUE_1
+
+    PUSH OFFSET false_msg
+    CALL PRINT_STRING_P
+    JMP CHECK_2
+
+TRI_TRUE_1:
+    PUSH OFFSET true_msg
+    CALL PRINT_STRING_P
+
+
+CHECK_2:
+    ; d13 <= d12 + d23
+    LEA SI, tri_str1 + 2
+    LEA DI, tri_str3 + 2
+    CALL PRINT_LEV_TERM
+
+    PUSH OFFSET tri_leq
+    CALL PRINT_STRING_P
+
+    LEA SI, tri_str1 + 2
+    LEA DI, tri_str2 + 2
+    CALL PRINT_LEV_TERM
+
+    PUSH OFFSET tri_plus
+    CALL PRINT_STRING_P
+
+    LEA SI, tri_str2 + 2
+    LEA DI, tri_str3 + 2
+    CALL PRINT_LEV_TERM
+
+    PUSH OFFSET tri_colon_space
+    CALL PRINT_STRING_P
+
+    MOV AX, d12
+    ADD AX, d23
+    MOV [tri_sum], AX
+
+    MOV AX, d13
+    CALL PRINT_NUM_AX
+
+    PUSH OFFSET tri_leq
+    CALL PRINT_STRING_P
+
+    MOV AX, [tri_sum]
+    CALL PRINT_NUM_AX
+
+    PUSH OFFSET tri_dash
+    CALL PRINT_STRING_P
+
+    MOV AX, [tri_sum]
+    CMP AX, d13
+    JAE TRI_TRUE_2
+
+    PUSH OFFSET false_msg
+    CALL PRINT_STRING_P
+    JMP CHECK_3
+
+TRI_TRUE_2:
+    PUSH OFFSET true_msg
+    CALL PRINT_STRING_P
+
+
+CHECK_3:
+    ; d23 <= d12 + d13
+    LEA SI, tri_str2 + 2
+    LEA DI, tri_str3 + 2
+    CALL PRINT_LEV_TERM
+
+    PUSH OFFSET tri_leq
+    CALL PRINT_STRING_P
+
+    LEA SI, tri_str1 + 2
+    LEA DI, tri_str2 + 2
+    CALL PRINT_LEV_TERM
+
+    PUSH OFFSET tri_plus
+    CALL PRINT_STRING_P
+
+    LEA SI, tri_str1 + 2
+    LEA DI, tri_str3 + 2
+    CALL PRINT_LEV_TERM
+
+    PUSH OFFSET tri_colon_space
+    CALL PRINT_STRING_P
+
+    MOV AX, d12
+    ADD AX, d13
+    MOV [tri_sum], AX
+
+    MOV AX, d23
+    CALL PRINT_NUM_AX
+
+    PUSH OFFSET tri_leq
+    CALL PRINT_STRING_P
+
+    MOV AX, [tri_sum]
+    CALL PRINT_NUM_AX
+
+    PUSH OFFSET tri_dash
+    CALL PRINT_STRING_P
+
+    MOV AX, [tri_sum]
+    CMP AX, d23
+    JAE TRI_TRUE_3
+
+    PUSH OFFSET false_msg
+    CALL PRINT_STRING_P
+    JMP DONE_TRI_ROUND
+
+TRI_TRUE_3:
+    PUSH OFFSET true_msg
+    CALL PRINT_STRING_P
+
+
+DONE_TRI_ROUND:
+    JMP TRI_LOOP
+
+EXIT_TRI:
+    RET
+TRIANGLE_MODE ENDP
